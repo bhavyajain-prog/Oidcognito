@@ -1,0 +1,11 @@
+services:
+  oidcognito:
+    build: .
+    ports: ["127.0.0.1:5174:5174"] # localhost only: this server trusts everyone
+    environment:
+      # Must equal the URL your browser AND your backend use to reach this server.
+      # If your backend runs in another container, see README.
+      ISSUER: http://127.0.0.1:5174
+    volumes: [oidcognito-data:/data]
+volumes:
+  oidcognito-data:

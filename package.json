@@ -1,0 +1,18 @@
+{
+  "name": "oidcognito",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Mock OIDC provider for local dev: sign in as any test user in one click.",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
