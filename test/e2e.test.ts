@@ -60,3 +60,44 @@ test('prompt=none returns login_required', async () => {
   const r = await fetch(`${BASE}/authorize?${q}`, { redirect: 'manual' });
   assert.match(r.headers.get('location')!, /error=login_required/);
 });
+
+test('realms: own users, own issuer, own key, slug-only names', async () => {
+  const put = (p: string, body?: object) => fetch(`${BASE}${p}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  for (const bad of ['Shop', 'a_b', 'a--b', '-a', 'a-', 'x'.repeat(64), 'a.b']) assert.equal((await put(`/api/realms/${bad}`)).status, 400, bad);
+  assert.equal((await put('/api/realms/shop-admin')).status, 200);
+  assert.equal((await put('/api/realms/shop-admin/users/zed', { sub: 'zed', name: 'Zed Only', roles: ['owner'], claims: {} })).status, 200);
+  assert.deepEqual(await (await fetch(`${BASE}/api/realms`)).json(), ['default', 'shop-admin']);
+
+  const base = `${BASE}/realms/shop-admin`;
+  const disc = await (await fetch(`${base}/.well-known/openid-configuration`)).json();
+  assert.equal(disc.issuer, base);
+
+  const q = new URLSearchParams({ response_type: 'code', client_id: 'app', redirect_uri: 'http://localhost:5173/cb', state: 's' });
+  const picker = await (await fetch(`${base}/authorize?${q}`)).text();
+  assert.match(picker, /Zed Only/); assert.doesNotMatch(picker, /Alice/);
+  assert.match(await (await fetch(`${BASE}/authorize?${q}`)).text(), /Alice/); // default realm unchanged
+
+  q.set('sub', 'zed');
+  const code = new URL((await fetch(`${base}/pick?${q}`, { redirect: 'manual' })).headers.get('location')!).searchParams.get('code')!;
+  const form = { 'content-type': 'application/x-www-form-urlencoded' };
+  const body = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: 'http://localhost:5173/cb' });
+  // a code from one realm is useless at another realm's token endpoint
+  assert.equal((await fetch(`${BASE}/token`, { method: 'POST', headers: form, body })).status, 400);
+  const code2 = new URL((await fetch(`${base}/pick?${q}`, { redirect: 'manual' })).headers.get('location')!).searchParams.get('code')!;
+  body.set('code', code2);
+  const t = await (await fetch(`${base}/token`, { method: 'POST', headers: form, body })).json();
+
+  const [h, p, s] = t.id_token.split('.');
+  const claims = JSON.parse(Buffer.from(p, 'base64url').toString());
+  assert.deepEqual([claims.iss, claims.roles], [base, ['owner']]);
+  const verifies = async (jwksUrl: string) => crypto.verify('sha256', Buffer.from(`${h}.${p}`),
+    crypto.createPublicKey({ key: (await (await fetch(jwksUrl)).json()).keys[0], format: 'jwk' }), Buffer.from(s, 'base64url'));
+  assert.ok(await verifies(`${base}/jwks`));
+  assert.ok(!(await verifies(`${BASE}/jwks`))); // default realm's key must not validate it
+
+  assert.equal((await fetch(`${BASE}/realms/nope/jwks`)).status, 404);
+  assert.equal((await fetch(`${BASE}/realms/default/jwks`)).status, 404);
+  assert.equal((await fetch(`${BASE}/api/realms/default`, { method: 'DELETE' })).status, 400);
+  assert.equal((await fetch(`${BASE}/api/realms/shop-admin`, { method: 'DELETE' })).status, 200);
+  assert.equal((await fetch(`${base}/jwks`)).status, 404);
+});

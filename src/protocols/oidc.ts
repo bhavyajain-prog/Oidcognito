@@ -1,21 +1,23 @@
 // OIDC endpoints: discovery, jwks, authorize, pick, token, userinfo, logout. Returns true if it handled the request.
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { ISSUER } from '../config.ts';
 import { send, html, redirect, readBody } from '../http.ts';
 import { readUsers } from '../store/file.ts';
-import { JWKS } from '../core/keys.ts';
+import { getKeys } from '../core/keys.ts';
+import type { Realm } from '../core/realm.ts';
 import { verify, issue, rand, refreshTokens } from '../core/tokens.ts';
 import { page, pickerPage } from '../admin/ui.ts';
 
 interface AuthCode {
-  sub: string; aud: string; redirect_uri: string; nonce: string | null;
+  realm: string; sub: string; aud: string; redirect_uri: string; nonce: string | null;
   cc: string | null; ccm: string; scope: string; exp: number;
 }
 const codes = new Map<string, AuthCode>(); // in memory, single use, 60s
 const tokenError = (res: ServerResponse, error: string) => { send(res, 400, { error }); return true; };
 
-export default async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
+export default async (req: IncomingMessage, res: ServerResponse, url: URL, realm: Realm): Promise<boolean> => {
+  const ISSUER = realm.issuer;
+  const users = () => readUsers(realm.slug);
   const q = url.searchParams, p = url.pathname;
 
   if (p === '/.well-known/openid-configuration') {
@@ -30,7 +32,7 @@ export default async (req: IncomingMessage, res: ServerResponse, url: URL): Prom
     });
     return true;
   }
-  if (p === '/jwks') { send(res, 200, JWKS); return true; }
+  if (p === '/jwks') { send(res, 200, getKeys(realm.slug).JWKS); return true; }
 
   if (p === '/authorize') {
     let target: URL;
@@ -39,19 +41,19 @@ export default async (req: IncomingMessage, res: ServerResponse, url: URL): Prom
     else if (q.get('prompt') === 'none') { // silent renew: no session, so ask the app to log in interactively
       target.searchParams.set('error', 'login_required');
       if (q.get('state')) target.searchParams.set('state', q.get('state')!);
-    } else { html(res, pickerPage(q)); return true; }
+    } else { html(res, pickerPage(q, realm)); return true; }
     redirect(res, target);
     return true;
   }
 
   if (p === '/pick') {
-    const u = readUsers().find((x) => x.sub === q.get('sub'));
+    const u = users().find((x) => x.sub === q.get('sub'));
     let target: URL;
     try { target = new URL(q.get('redirect_uri')!); } catch { html(res, page('Error', '<h1>Bad redirect_uri</h1>'), 400); return true; }
     if (!u) { html(res, page('Error', '<h1>Unknown user</h1>'), 400); return true; }
     const code = rand();
     codes.set(code, {
-      sub: u.sub, aud: q.get('client_id') || 'mock-client', redirect_uri: q.get('redirect_uri')!, nonce: q.get('nonce'),
+      realm: realm.slug, sub: u.sub, aud: q.get('client_id') || 'mock-client', redirect_uri: q.get('redirect_uri')!, nonce: q.get('nonce'),
       cc: q.get('code_challenge'), ccm: q.get('code_challenge_method') || 'plain', scope: q.get('scope') || 'openid', exp: Date.now() + 60000,
     });
     target.searchParams.set('code', code);
@@ -66,26 +68,26 @@ export default async (req: IncomingMessage, res: ServerResponse, url: URL): Prom
     if (b.get('grant_type') === 'authorization_code') {
       const c = codes.get(b.get('code') ?? '');
       codes.delete(b.get('code') ?? ''); // single use
-      if (!c || c.exp < Date.now() || c.redirect_uri !== b.get('redirect_uri')) return tokenError(res, 'invalid_grant');
+      if (!c || c.realm !== realm.slug || c.exp < Date.now() || c.redirect_uri !== b.get('redirect_uri')) return tokenError(res, 'invalid_grant');
       if (c.cc) {
         const v = b.get('code_verifier') || '';
         const expected = c.ccm === 'S256' ? crypto.createHash('sha256').update(v).digest('base64url') : v;
         if (expected !== c.cc) return tokenError(res, 'invalid_grant');
       }
-      const u = readUsers().find((x) => x.sub === c.sub);
-      if (u) send(res, 200, issue(u, c.aud, c.scope, c.nonce)); else tokenError(res, 'invalid_grant');
+      const u = users().find((x) => x.sub === c.sub);
+      if (u) send(res, 200, issue(realm, u, c.aud, c.scope, c.nonce)); else tokenError(res, 'invalid_grant');
     } else if (b.get('grant_type') === 'refresh_token') {
       const r = refreshTokens.get(b.get('refresh_token') ?? '');
-      const u = r && readUsers().find((x) => x.sub === r.sub);
-      if (!r || !u) return tokenError(res, 'invalid_grant');
+      const u = r && users().find((x) => x.sub === r.sub);
+      if (!r || r.realm !== realm.slug || !u) return tokenError(res, 'invalid_grant');
       refreshTokens.delete(b.get('refresh_token')!); // rotate
-      send(res, 200, issue(u, r.aud, r.scope));
+      send(res, 200, issue(realm, u, r.aud, r.scope));
     } else tokenError(res, 'unsupported_grant_type');
     return true;
   }
 
   if (p === '/userinfo') {
-    const c = verify((req.headers.authorization || '').replace(/^Bearer /i, ''));
+    const c = verify(realm.slug, (req.headers.authorization || '').replace(/^Bearer /i, ''));
     if (!c) send(res, 401, { error: 'invalid_token' });
     else {
       const { iss, aud, iat, exp, auth_time, scope, nonce, ...info } = c;

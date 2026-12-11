@@ -1,18 +1,21 @@
 import crypto from 'node:crypto';
-import { ISSUER, TTL } from '../config.ts';
-import { privateKey, publicKey, kid } from './keys.ts';
+import { TTL } from '../config.ts';
+import { getKeys } from './keys.ts';
+import type { Realm } from './realm.ts';
 import type { User } from '../types.ts';
 
 const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
 export const rand = () => crypto.randomBytes(24).toString('base64url');
-export const refreshTokens = new Map<string, { sub: string; aud: string; scope: string }>(); // in memory: restart = log in again
+export const refreshTokens = new Map<string, { realm: string; sub: string; aud: string; scope: string }>(); // in memory: restart = log in again
 
-const sign = (payload: object) => {
+const sign = (slug: string, payload: object) => {
+  const { privateKey, kid } = getKeys(slug);
   const data = `${b64u({ alg: 'RS256', typ: 'JWT', kid })}.${b64u(payload)}`;
   return `${data}.${crypto.sign('sha256', Buffer.from(data), privateKey).toString('base64url')}`;
 };
 
-export const verify = (jwt: string): Record<string, unknown> | null => {
+export const verify = (slug: string, jwt: string): Record<string, unknown> | null => {
+  const { publicKey } = getKeys(slug);
   const [h, p, s] = (jwt || '').split('.');
   if (!s || !crypto.verify('sha256', Buffer.from(`${h}.${p}`), publicKey, Buffer.from(s, 'base64url'))) return null;
   const payload = JSON.parse(Buffer.from(p, 'base64url').toString());
@@ -25,13 +28,13 @@ const userClaims = (u: User) => ({
   roles: u.roles || [], role: (u.roles || [])[0], ...u.claims, sub: u.sub,
 });
 
-export const issue = (u: User, aud: string, scope: string, nonce?: string | null) => {
+export const issue = (realm: Realm, u: User, aud: string, scope: string, nonce?: string | null) => {
   const now = Math.floor(Date.now() / 1000);
-  const base = { ...userClaims(u), iss: ISSUER, aud, iat: now, exp: now + TTL, auth_time: now };
+  const base = { ...userClaims(u), iss: realm.issuer, aud, iat: now, exp: now + TTL, auth_time: now };
   const refresh = rand();
-  refreshTokens.set(refresh, { sub: u.sub, aud, scope });
+  refreshTokens.set(refresh, { realm: realm.slug, sub: u.sub, aud, scope });
   return {
-    access_token: sign({ ...base, scope }), id_token: sign(nonce ? { ...base, nonce } : base),
+    access_token: sign(realm.slug, { ...base, scope }), id_token: sign(realm.slug, nonce ? { ...base, nonce } : base),
     refresh_token: refresh, token_type: 'Bearer', expires_in: TTL, scope,
   };
 };

@@ -70,9 +70,12 @@ Client { id, realm, redirectUris?: string[] }        # optional; today any clien
 - Extra `claims` on a user are merged last, so any app-specific claim is still possible.
 - Declarative seed file `oidcognito.config.yaml` (mounted) describes realms, roles, groups, users. The UI edits the same store. File is source of truth on startup if present.
 
-## 5. Realms
+## 5. Realms (built)
 
-- Each realm is its own issuer: `http://127.0.0.1:5174/realms/<name>`, with its own keys, users and endpoints.
+- A realm's name is its **slug**: `^[a-z0-9]+(-[a-z0-9]+)*$`, max 63 chars. No UUIDs or internal ids; the slug is the identity, the directory name and the issuer path.
+- Storage: `DATA/realms/<slug>/{users.json,key.pem}`. The old flat layout is migrated into `default` on startup.
+- Only `default` is undeletable; `/realms/default` does not exist (one issuer per realm).
+
 - A `default` realm keeps today's bare `http://127.0.0.1:5174` working, so existing setups don't break.
 - Use: model dev/staging tenants, or "app A vs app B", without separate containers.
 

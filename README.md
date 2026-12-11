@@ -18,7 +18,7 @@ Change one setting in your app: the OIDC issuer / authority.
 
 | Setting | Value |
 |---|---|
-| Issuer / authority | `http://127.0.0.1:5174` |
+| Issuer / authority | `http://127.0.0.1:5174` (or your realm's issuer, see below) |
 | Discovery | `http://127.0.0.1:5174/.well-known/openid-configuration` |
 | Client ID | anything |
 | Client secret | anything (ignored) |
@@ -32,9 +32,20 @@ The user's roles are in the tokens as `roles` (array) and `role` (first role). A
 
 The issuer URL must be the same for the browser and the backend. Easiest: run the backend on the host. Otherwise set `ISSUER` in [docker-compose.yml](docker-compose.yml) to a hostname both can resolve (e.g. `http://host.docker.internal:5174`).
 
+## One realm per project
+
+Each project gets its own realm: its own users, roles and signing key. A realm's name is a **slug** (lowercase letters, digits, single hyphens, max 63 chars, e.g. `shop-admin`), and it is also part of the issuer URL:
+
+| Realm | Issuer |
+|---|---|
+| `default` (seeded with alice, bob, carol) | `http://127.0.0.1:5174` |
+| `shop-admin` | `http://127.0.0.1:5174/realms/shop-admin` |
+
+Create realms in the manager page. Point each app at its own issuer. Users persist in the Docker volume until `make reset`.
+
 ## Endpoints
 
-`/.well-known/openid-configuration`, `/authorize`, `/token` (code + refresh), `/userinfo`, `/jwks`, `/logout`. Tokens are RS256 JWTs. The signing key and users persist in the Docker volume.
+Per realm (prefix `/realms/<slug>` except for `default`): `/.well-known/openid-configuration`, `/authorize`, `/token` (code + refresh), `/userinfo`, `/jwks`, `/logout`. Tokens are RS256 JWTs. The signing key and users persist in the Docker volume.
 
 ## Configuration
 
